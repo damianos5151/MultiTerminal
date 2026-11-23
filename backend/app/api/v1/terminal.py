@@ -88,7 +88,7 @@ async def terminal_websocket(websocket: WebSocket):
                 known_hosts=None,
                 connect_timeout=settings.SSH_TIMEOUT,
             )
-            process = await conn.create_process(term_type="xterm")
+            process = await conn.create_process(term_type="xterm", term_size=(80, 24))
             session = {
                 "conn": conn,
                 "process": process,
@@ -123,6 +123,24 @@ async def terminal_websocket(websocket: WebSocket):
             await send_event({"type": "status", "host": host, "port": port, "status": "error"})
             await send_event({"type": "output", "host": host, "port": port, "data": f"\r\n[{host}:{port}] Błąd wykonania polecenia: {error}\r\n"})
 
+    async def resize_session(host: str, port: int, cols: int, rows: int):
+        session = sessions.get((host, port))
+        if session is None:
+            await send_event({"type": "error", "host": host, "port": port, "message": "Brak aktywnego połączenia dla zmiany rozmiaru terminala."})
+            return
+
+        try:
+            session["process"].change_terminal_size(cols, rows)
+        except (asyncssh.Error, OSError, RuntimeError, ValueError) as error:
+            await send_event({"type": "error", "host": host, "port": port, "message": f"Błąd zmiany rozmiaru terminala: {error}"})
+
+    async def interrupt_session(host: str, port: int, session: dict):
+        try:
+            session["process"].stdin.write("\x03")
+            await session["process"].stdin.drain()
+        except (asyncssh.Error, OSError, RuntimeError) as error:
+            await send_event({"type": "error", "host": host, "port": port, "message": f"Błąd przerwania polecenia: {error}"})
+
     try:
         while True:
             try:
@@ -146,6 +164,32 @@ async def terminal_websocket(websocket: WebSocket):
                 if session is not None and isinstance(data, str):
                     session["process"].stdin.write(data)
                     await session["process"].stdin.drain()
+            elif action == "resize":
+                host = message.get("host")
+                port = message.get("port", 22)
+                cols = message.get("cols")
+                rows = message.get("rows")
+                if (
+                    not isinstance(host, str)
+                    or not isinstance(port, int)
+                    or isinstance(port, bool)
+                    or not isinstance(cols, int)
+                    or isinstance(cols, bool)
+                    or cols < 1
+                    or not isinstance(rows, int)
+                    or isinstance(rows, bool)
+                    or rows < 1
+                ):
+                    await send_event({"type": "error", "message": "Nieprawidłowe wymiary terminala."})
+                    continue
+                await resize_session(host, port, cols, rows)
+            elif action == "interrupt":
+                if not sessions:
+                    await send_event({"type": "error", "message": "Brak aktywnych połączeń do przerwania."})
+                    continue
+                await asyncio.gather(
+                    *(interrupt_session(host, port, session) for (host, port), session in list(sessions.items()))
+                )
             elif action == "command":
                 command = message.get("command")
                 target = message.get("target")

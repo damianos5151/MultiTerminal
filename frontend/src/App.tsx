@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -41,19 +41,20 @@ type HostTerminalProps = {
   terminalKey: string;
   active: boolean;
   onInput: (host: string, port: number, data: string) => void;
+  onResize: (host: string, port: number, cols: number, rows: number) => void;
   onReady: (terminalKey: string, terminal: Terminal) => void;
   onDispose: (terminalKey: string, terminal: Terminal) => void;
 };
 
-function HostTerminal({ host, port, terminalKey, active, onInput, onReady, onDispose }: HostTerminalProps) {
+function HostTerminal({ host, port, terminalKey, active, onInput, onResize, onReady, onDispose }: HostTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
-  const callbacksRef = useRef({ onInput, onReady, onDispose });
+  const callbacksRef = useRef({ onInput, onResize, onReady, onDispose });
 
   useEffect(() => {
-    callbacksRef.current = { onInput, onReady, onDispose };
-  }, [onInput, onReady, onDispose]);
+    callbacksRef.current = { onInput, onResize, onReady, onDispose };
+  }, [onInput, onResize, onReady, onDispose]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -98,10 +99,14 @@ function HostTerminal({ host, port, terminalKey, active, onInput, onReady, onDis
     const inputSubscription = terminal.onData((data) => {
       callbacksRef.current.onInput(host, port, data);
     });
+    const resizeSubscription = terminal.onResize(({ cols, rows }) => {
+      callbacksRef.current.onResize(host, port, cols, rows);
+    });
 
     return () => {
       resizeObserver.disconnect();
       inputSubscription.dispose();
+      resizeSubscription.dispose();
       callbacksRef.current.onDispose(terminalKey, terminal);
       terminal.dispose();
       terminalRef.current = null;
@@ -134,6 +139,9 @@ function App() {
   const pendingMessagesRef = useRef<string[]>([]);
   const terminalMapRef = useRef(new Map<string, Terminal>());
   const pendingOutputRef = useRef(new Map<string, string[]>());
+  const commandHistoryRef = useRef<string[]>([]);
+  const commandHistoryIndexRef = useRef(0);
+  const commandDraftRef = useRef("");
   const [host, setHost] = useState("");
   const [port, setPort] = useState("22");
   const [username, setUsername] = useState("");
@@ -322,6 +330,26 @@ function App() {
     }
   };
 
+  const sendTerminalResize = (ip: string, sshPort: number, cols: number, rows: number) => {
+    const message = JSON.stringify({ action: "resize", host: ip, port: sshPort, cols, rows });
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(message);
+    } else if (socket?.readyState === WebSocket.CONNECTING) {
+      pendingMessagesRef.current.push(message);
+    }
+  };
+
+  const sendInterrupt = () => {
+    const socket = socketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      setNotice("Brak aktywnego połączenia WebSocket.");
+      return;
+    }
+    socket.send(JSON.stringify({ action: "interrupt" }));
+    setNotice("");
+  };
+
   const handleCommand = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = command.trim();
@@ -332,8 +360,35 @@ function App() {
       return;
     }
     socket.send(JSON.stringify({ action: "command", target: "all", command: value }));
+    const history = commandHistoryRef.current;
+    history.push(value);
+    commandHistoryIndexRef.current = history.length;
+    commandDraftRef.current = "";
     setCommand("");
     setNotice("");
+  };
+
+  const handleCommandKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.ctrlKey && event.key.toLowerCase() === "c") {
+      event.preventDefault();
+      sendInterrupt();
+      return;
+    }
+
+    const history = commandHistoryRef.current;
+    const index = commandHistoryIndexRef.current;
+    if (event.key === "ArrowUp" && history.length > 0) {
+      event.preventDefault();
+      if (index === history.length) commandDraftRef.current = command;
+      const nextIndex = Math.max(0, index - 1);
+      commandHistoryIndexRef.current = nextIndex;
+      setCommand(history[nextIndex]);
+    } else if (event.key === "ArrowDown" && index < history.length) {
+      event.preventDefault();
+      const nextIndex = index + 1;
+      commandHistoryIndexRef.current = nextIndex;
+      setCommand(nextIndex === history.length ? commandDraftRef.current : history[nextIndex]);
+    }
   };
 
   const connectedCount = hosts.filter((session) => session.status === "connected").length;
@@ -423,6 +478,7 @@ function App() {
                       terminalKey={sessionKey(session.ip, session.port)}
                       active={sessionKey(session.ip, session.port) === activeSessionId}
                       onInput={sendTerminalInput}
+                      onResize={sendTerminalResize}
                       onReady={handleTerminalReady}
                       onDispose={handleTerminalDispose}
                     />
@@ -436,11 +492,13 @@ function App() {
               </div>
 
               <form className="command-bar" onSubmit={handleCommand}>
-                <div className="command-prompt" aria-hidden="true">ALL <span>›</span></div>
+                <div className="command-prompt" aria-hidden="true">ALL <span>$</span></div>
                 <input
+                  type="text"
                   aria-label="Polecenie wysyłane dla wszystkich hostów"
                   value={command}
                   onChange={(event) => setCommand(event.target.value)}
+                  onKeyDown={handleCommandKeyDown}
                   placeholder="Wpisz komendę i naciśnij Enter…"
                   disabled={connectedCount === 0}
                   autoComplete="off"
