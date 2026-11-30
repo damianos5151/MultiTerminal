@@ -104,6 +104,29 @@ async def terminal_websocket(websocket: WebSocket):
             await send_event({"type": "status", "host": host, "port": port, "status": "error"})
             await send_event({"type": "output", "host": host, "port": port, "data": f"\r\n[{host}:{port}] Błąd połączenia SSH: {error}\r\n"})
 
+    async def disconnect_host(message: dict):
+        host = message.get("host")
+        port = message.get("port", 22)
+        if (
+            not isinstance(host, str)
+            or not isinstance(port, int)
+            or isinstance(port, bool)
+            or not 1 <= port <= 65535
+        ):
+            await send_event({"type": "error", "message": "Nieprawidłowy host lub port do rozłączenia."})
+            return
+
+        session = sessions.pop((host, port), None)
+        if session is not None:
+            session["process"].close()
+            session["conn"].close()
+            reader = session.get("reader")
+            if reader is not None:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+
+        await send_event({"type": "status", "host": host, "port": port, "status": "disconnected"})
+
     # Zmieniona funkcja: wysyła komendę do istniejącej sesji terminala
     async def run_command_in_session(host: str, port: int, command: str):
         session = sessions.get((host, port))
@@ -156,6 +179,8 @@ async def terminal_websocket(websocket: WebSocket):
             action = message.get("action")
             if action == "connect":
                 await connect_host(message)
+            elif action == "disconnect":
+                await disconnect_host(message)
             elif action == "input":
                 host = message.get("host")
                 port = message.get("port", 22)

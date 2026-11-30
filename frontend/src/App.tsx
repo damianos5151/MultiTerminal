@@ -139,6 +139,8 @@ function App() {
   const pendingMessagesRef = useRef<string[]>([]);
   const terminalMapRef = useRef(new Map<string, Terminal>());
   const pendingOutputRef = useRef(new Map<string, string[]>());
+  const disconnectingSessionKeysRef = useRef(new Set<string>());
+  const hostSessionKeysRef = useRef(new Set<string>());
   const commandHistoryRef = useRef<string[]>([]);
   const commandHistoryIndexRef = useRef(0);
   const commandDraftRef = useRef("");
@@ -155,6 +157,10 @@ function App() {
   const [scanMessage, setScanMessage] = useState("");
   const [isScanning, setIsScanning] = useState(false);
   const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    hostSessionKeysRef.current = new Set(hosts.map((session) => sessionKey(session.ip, session.port)));
+  }, [hosts]);
 
   const fetchHosts = async (): Promise<string[]> => {
     const response = await fetch(`${apiBaseUrl}/hosts`);
@@ -225,6 +231,10 @@ function App() {
       return;
     }
     const existing = hosts.find((session) => session.ip === ip && session.port === sshPort);
+    if (disconnectingSessionKeysRef.current.has(sessionKey(ip, sshPort))) {
+      setNotice(`Trwa rozłączanie hosta ${ip}:${sshPort}. Spróbuj ponownie za chwilę.`);
+      return;
+    }
     if (existing?.status === "connected" || existing?.status === "connecting") {
       setNotice(`Host ${ip}:${sshPort} ma już aktywne połączenie.`);
       return;
@@ -264,20 +274,31 @@ function App() {
         }
 
         if (message.type === "status" && message.host && message.port && message.status) {
-          setHosts((current) => {
-            const found = current.some((session) => session.ip === message.host && session.port === message.port);
-            if (!found) return [...current, { ip: message.host!, port: message.port!, status: message.status! }];
-            return current.map((session) =>
+          const key = sessionKey(message.host, message.port);
+          if (disconnectingSessionKeysRef.current.has(key)) {
+            if (message.status === "disconnected") disconnectingSessionKeysRef.current.delete(key);
+            return;
+          }
+
+          if (message.status === "disconnected") {
+            setHosts((current) => current.filter(
+              (session) => session.ip !== message.host || session.port !== message.port,
+            ));
+            setActiveSessionId((current) => current === key ? null : current);
+            pendingOutputRef.current.delete(key);
+          } else {
+            setHosts((current) => current.map((session) =>
               session.ip === message.host && session.port === message.port
                 ? { ...session, status: message.status! }
                 : session,
-            );
-          });
+            ));
+          }
           if (message.status === "connected") {
-            setActiveSessionId((current) => current ?? sessionKey(message.host!, message.port!));
+            setActiveSessionId((current) => current ?? key);
           }
         } else if (message.type === "output" && message.host && message.port && message.data) {
           const key = sessionKey(message.host, message.port);
+          if (!hostSessionKeysRef.current.has(key) || disconnectingSessionKeysRef.current.has(key)) return;
           const terminal = terminalMapRef.current.get(key);
           if (terminal) {
             terminal.write(message.data);
@@ -299,6 +320,7 @@ function App() {
       };
       socket.onerror = () => setNotice("Błąd połączenia WebSocket.");
       socket.onclose = () => {
+        disconnectingSessionKeysRef.current.clear();
         setHosts((current) => current.map((session) =>
           session.status === "connecting" || session.status === "connected"
             ? { ...session, status: "disconnected" }
@@ -311,6 +333,35 @@ function App() {
     if (socket.readyState === WebSocket.OPEN) socket.send(payload);
     else pendingMessagesRef.current.push(payload);
     setPassword("");
+  };
+
+  const handleDisconnect = (session: HostSession) => {
+    const key = sessionKey(session.ip, session.port);
+    const socket = socketRef.current;
+    const message = JSON.stringify({ action: "disconnect", host: session.ip, port: session.port });
+
+    pendingOutputRef.current.delete(key);
+    if (socket?.readyState === WebSocket.OPEN) {
+      disconnectingSessionKeysRef.current.add(key);
+      socket.send(message);
+    } else if (socket?.readyState === WebSocket.CONNECTING) {
+      disconnectingSessionKeysRef.current.add(key);
+      pendingMessagesRef.current.push(message);
+    } else {
+      setNotice("Połączenie WebSocket jest już zamknięte. Sesja została usunięta z listy.");
+    }
+
+    setHosts((current) => current.filter(
+      (currentSession) => sessionKey(currentSession.ip, currentSession.port) !== key,
+    ));
+    if (activeSessionId === key) {
+      const nextSession = hosts.find(
+        (currentSession) =>
+          sessionKey(currentSession.ip, currentSession.port) !== key
+          && currentSession.status === "connected",
+      );
+      setActiveSessionId(nextSession ? sessionKey(nextSession.ip, nextSession.port) : null);
+    }
   };
 
   const handleTerminalReady = (key: string, terminal: Terminal) => {
@@ -392,7 +443,13 @@ function App() {
   };
 
   const connectedCount = hosts.filter((session) => session.status === "connected").length;
-  const activeSession = hosts.find((session) => sessionKey(session.ip, session.port) === activeSessionId);
+  const connectedFallback = hosts.find((session) => session.status === "connected");
+  const activeSessionIdForView = hosts.some(
+    (session) => sessionKey(session.ip, session.port) === activeSessionId,
+  )
+    ? activeSessionId
+    : connectedFallback ? sessionKey(connectedFallback.ip, connectedFallback.port) : null;
+  const activeSession = hosts.find((session) => sessionKey(session.ip, session.port) === activeSessionIdForView);
 
   return (
     <div className="app-shell">
@@ -476,7 +533,7 @@ function App() {
                       host={session.ip}
                       port={session.port}
                       terminalKey={sessionKey(session.ip, session.port)}
-                      active={sessionKey(session.ip, session.port) === activeSessionId}
+                      active={sessionKey(session.ip, session.port) === activeSessionIdForView}
                       onInput={sendTerminalInput}
                       onResize={sendTerminalResize}
                       onReady={handleTerminalReady}
@@ -521,21 +578,34 @@ function App() {
 
               <div className="host-list" role="list">
                 {hosts.map((session, index) => (
-                  <button
-                    className={`host-row${sessionKey(session.ip, session.port) === activeSessionId ? " is-selected" : ""}`}
+                  <div
+                    className={`host-row${sessionKey(session.ip, session.port) === activeSessionIdForView ? " is-selected" : ""}`}
                     key={sessionKey(session.ip, session.port)}
-                    type="button"
-                    onClick={() => setActiveSessionId(sessionKey(session.ip, session.port))}
                     role="listitem"
-                    aria-current={sessionKey(session.ip, session.port) === activeSessionId ? "true" : undefined}
                   >
-                    <span className={`host-status status-${session.status}`} aria-hidden="true" />
-                    <span className="host-details">
-                      <strong>{session.ip}:{session.port}</strong>
-                      <small>{statusLabels[session.status]}</small>
-                    </span>
-                    <span className="host-index">{String(index + 1).padStart(2, "0")}</span>
-                  </button>
+                    <button
+                      className="host-row-select"
+                      type="button"
+                      onClick={() => setActiveSessionId(sessionKey(session.ip, session.port))}
+                      aria-current={sessionKey(session.ip, session.port) === activeSessionIdForView ? "true" : undefined}
+                    >
+                      <span className={`host-status status-${session.status}`} aria-hidden="true" />
+                      <span className="host-details">
+                        <strong>{session.ip}:{session.port}</strong>
+                        <small>{statusLabels[session.status]}</small>
+                      </span>
+                      <span className="host-index">{String(index + 1).padStart(2, "0")}</span>
+                    </button>
+                    <button
+                      className="host-disconnect"
+                      type="button"
+                      onClick={() => handleDisconnect(session)}
+                      aria-label={`Rozłącz ${session.ip}:${session.port}`}
+                      title={`Rozłącz ${session.ip}:${session.port}`}
+                    >
+                      ×
+                    </button>
+                  </div>
                 ))}
                 {hosts.length === 0 && <p className="sidebar-empty">Brak aktywnych sesji.</p>}
               </div>
