@@ -35,6 +35,89 @@ const statusLabels: Record<HostStatus, string> = {
   error: "Błąd polecenia",
 };
 
+const terminalControlCharacters: Record<string, string> = {
+  " ": "\x00",
+  "@": "\x00",
+  "[": "\x1b",
+  "\\": "\x1c",
+  "]": "\x1d",
+  "^": "\x1e",
+  "_": "\x1f",
+  "?": "\x7f",
+};
+
+const terminalKeySequences: Record<string, string> = {
+  ArrowUp: "\x1b[A",
+  ArrowDown: "\x1b[B",
+  ArrowRight: "\x1b[C",
+  ArrowLeft: "\x1b[D",
+  Home: "\x1b[H",
+  End: "\x1b[F",
+  Insert: "\x1b[2~",
+  Delete: "\x1b[3~",
+  PageUp: "\x1b[5~",
+  PageDown: "\x1b[6~",
+  Escape: "\x1b",
+  Tab: "\t",
+  Backspace: "\x7f",
+  F1: "\x1bOP",
+  F2: "\x1bOQ",
+  F3: "\x1bOR",
+  F4: "\x1bOS",
+  F5: "\x1b[15~",
+  F6: "\x1b[17~",
+  F7: "\x1b[18~",
+  F8: "\x1b[19~",
+  F9: "\x1b[20~",
+  F10: "\x1b[21~",
+  F11: "\x1b[23~",
+  F12: "\x1b[24~",
+};
+
+const modifiedTerminalKeySequences: Record<string, string> = {
+  "ctrl+ArrowUp": "\x1b[1;5A",
+  "ctrl+ArrowDown": "\x1b[1;5B",
+  "ctrl+ArrowRight": "\x1b[1;5C",
+  "ctrl+ArrowLeft": "\x1b[1;5D",
+  "ctrl+Home": "\x1b[1;5H",
+  "ctrl+End": "\x1b[1;5F",
+  "ctrl+Backspace": "\x17",
+  "ctrl+Delete": "\x1b[3;5~",
+  "alt+ArrowUp": "\x1b[1;3A",
+  "alt+ArrowDown": "\x1b[1;3B",
+  "alt+ArrowRight": "\x1b[1;3C",
+  "alt+ArrowLeft": "\x1b[1;3D",
+  "alt+Home": "\x1b[1;3H",
+  "alt+End": "\x1b[1;3F",
+  "alt+Backspace": "\x1b\x7f",
+};
+
+function terminalKeyData(event: KeyboardEvent<HTMLInputElement>): string | null {
+  if (event.ctrlKey && !event.altKey && !event.metaKey) {
+    const sequence = modifiedTerminalKeySequences[`ctrl+${event.key}`];
+    if (sequence) return sequence;
+
+    const key = event.key.toLowerCase();
+    if (/^[a-z]$/.test(key) && key !== "v") {
+      return String.fromCharCode(key.charCodeAt(0) - 96);
+    }
+    return terminalControlCharacters[event.key] ?? null;
+  }
+
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    const modifiedSequence = modifiedTerminalKeySequences[`alt+${event.key}`];
+    if (modifiedSequence) return modifiedSequence;
+
+    const sequence = terminalKeySequences[event.key];
+    if (sequence) return `\x1b${sequence}`;
+    if (event.key.length === 1) return `\x1b${event.key}`;
+    return null;
+  }
+
+  if (!event.metaKey) return terminalKeySequences[event.key] ?? null;
+  return null;
+}
+
 type HostTerminalProps = {
   host: string;
   port: number;
@@ -391,6 +474,16 @@ function App() {
     }
   };
 
+  const sendTerminalControl = (data: string) => {
+    const socket = socketRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      setNotice("Brak aktywnego połączenia WebSocket.");
+      return;
+    }
+    socket.send(JSON.stringify({ action: "input_all", data }));
+    setNotice("");
+  };
+
   const sendInterrupt = () => {
     const socket = socketRef.current;
     if (socket?.readyState !== WebSocket.OPEN) {
@@ -405,11 +498,13 @@ function App() {
     event.preventDefault();
     const value = command.trim();
     if (!value) return;
+
     const socket = socketRef.current;
     if (socket?.readyState !== WebSocket.OPEN) {
       setNotice("Brak aktywnego połączenia WebSocket.");
       return;
     }
+
     socket.send(JSON.stringify({ action: "command", target: "all", command: value }));
     const history = commandHistoryRef.current;
     history.push(value);
@@ -426,19 +521,38 @@ function App() {
       return;
     }
 
+    if (event.ctrlKey && event.key.toLowerCase() === "x") {
+      event.preventDefault();
+      sendTerminalControl("\x18");
+      return;
+    }
+
     const history = commandHistoryRef.current;
     const index = commandHistoryIndexRef.current;
-    if (event.key === "ArrowUp" && history.length > 0) {
+    const unmodifiedKey = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+    if (unmodifiedKey && event.key === "ArrowUp" && history.length > 0) {
       event.preventDefault();
       if (index === history.length) commandDraftRef.current = command;
       const nextIndex = Math.max(0, index - 1);
       commandHistoryIndexRef.current = nextIndex;
       setCommand(history[nextIndex]);
-    } else if (event.key === "ArrowDown" && index < history.length) {
+      return;
+    }
+
+    if (unmodifiedKey && event.key === "ArrowDown" && index < history.length) {
       event.preventDefault();
       const nextIndex = index + 1;
       commandHistoryIndexRef.current = nextIndex;
       setCommand(nextIndex === history.length ? commandDraftRef.current : history[nextIndex]);
+      return;
+    }
+
+    if (!command.trim()) {
+      const data = terminalKeyData(event);
+      if (data !== null) {
+        event.preventDefault();
+        sendTerminalControl(data);
+      }
     }
   };
 

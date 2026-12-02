@@ -164,6 +164,18 @@ async def terminal_websocket(websocket: WebSocket):
         except (asyncssh.Error, OSError, RuntimeError) as error:
             await send_event({"type": "error", "host": host, "port": port, "message": f"Błąd przerwania polecenia: {error}"})
 
+    async def write_terminal_input(host: str, port: int, session: dict, data: str):
+        try:
+            session["process"].stdin.write(data)
+            await session["process"].stdin.drain()
+        except (asyncssh.Error, OSError, RuntimeError) as error:
+            await send_event({
+                "type": "error",
+                "host": host,
+                "port": port,
+                "message": f"Błąd wysyłania danych terminala: {error}",
+            })
+
     try:
         while True:
             try:
@@ -189,6 +201,20 @@ async def terminal_websocket(websocket: WebSocket):
                 if session is not None and isinstance(data, str):
                     session["process"].stdin.write(data)
                     await session["process"].stdin.drain()
+            elif action == "input_all":
+                data = message.get("data")
+                if not isinstance(data, str):
+                    await send_event({"type": "error", "message": "Nieprawidłowe dane wejściowe terminala."})
+                    continue
+                if not sessions:
+                    await send_event({"type": "error", "message": "Brak aktywnych połączeń terminala."})
+                    continue
+                await asyncio.gather(
+                    *(
+                        write_terminal_input(host, port, session, data)
+                        for (host, port), session in list(sessions.items())
+                    )
+                )
             elif action == "resize":
                 host = message.get("host")
                 port = message.get("port", 22)

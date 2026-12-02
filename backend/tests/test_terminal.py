@@ -138,6 +138,33 @@ def test_interrupt_is_sent_to_every_connected_session(monkeypatch):
     assert all(process.stdin.writes == ["\x03"] for process in processes.values())
 
 
+def test_input_all_is_sent_to_every_connected_session(monkeypatch):
+    processes = {}
+
+    async def fake_connect(host, *_args, **_kwargs):
+        process = FakeProcess()
+        processes[host] = process
+        return FakeConnection(process)
+
+    monkeypatch.setattr(terminal.asyncssh, "connect", fake_connect)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/terminal") as websocket:
+            for host in ("192.0.2.1", "192.0.2.2"):
+                websocket.send_json({
+                    "action": "connect",
+                    "host": host,
+                    "port": 22,
+                    "username": "test",
+                    "password": "test",
+                })
+                assert websocket.receive_json()["status"] == "connected"
+
+            websocket.send_json({"action": "input_all", "data": "nano\x18\r"})
+
+    assert all(process.stdin.writes == ["nano\x18\r"] for process in processes.values())
+
+
 def test_disconnect_closes_only_the_requested_session(monkeypatch):
     connections = {}
 
