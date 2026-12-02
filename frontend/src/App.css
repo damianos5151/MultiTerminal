@@ -621,6 +621,62 @@
   cursor: pointer;
 }
 
+.host-command-switch {
+  position: relative;
+  width: 34px;
+  height: 36px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.host-command-switch input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border: 1px solid #465052;
+  border-radius: 999px;
+  background: #252c2e;
+  transition: background 130ms ease, border-color 130ms ease;
+}
+
+.switch-track::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #899395;
+  content: "";
+  transition: transform 130ms ease, background 130ms ease;
+}
+
+.host-command-switch input:checked + .switch-track {
+  border-color: #4b8a73;
+  background: #285342;
+}
+
+.host-command-switch input:checked + .switch-track::after {
+  transform: translateX(12px);
+  background: #c3ead9;
+}
+
+.host-command-switch input:focus-visible + .switch-track {
+  outline: 2px solid #68c6a4;
+  outline-offset: 3px;
+}
+
 .host-disconnect {
   width: 28px;
   height: 28px;

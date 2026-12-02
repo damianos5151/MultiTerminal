@@ -10,6 +10,7 @@ type HostSession = {
   ip: string;
   port: number;
   status: HostStatus;
+  selectedForAll: boolean;
 };
 
 type HostResponse = {
@@ -325,7 +326,7 @@ function App() {
 
     setHosts((current) => {
       const next = current.filter((session) => session.ip !== ip || session.port !== sshPort);
-      return [...next, { ip, port: sshPort, status: "connecting" }];
+      return [...next, { ip, port: sshPort, status: "connecting", selectedForAll: true }];
     });
     setTerminalStarted(true);
     setNotice("");
@@ -447,6 +448,15 @@ function App() {
     }
   };
 
+  const toggleHostForAll = (session: HostSession) => {
+    const key = sessionKey(session.ip, session.port);
+    setHosts((current) => current.map((currentSession) =>
+      sessionKey(currentSession.ip, currentSession.port) === key
+        ? { ...currentSession, selectedForAll: !currentSession.selectedForAll }
+        : currentSession,
+    ));
+  };
+
   const handleTerminalReady = (key: string, terminal: Terminal) => {
     terminalMapRef.current.set(key, terminal);
     for (const output of pendingOutputRef.current.get(key) ?? []) terminal.write(output);
@@ -474,24 +484,33 @@ function App() {
     }
   };
 
+  const selectedConnectedHosts = hosts.filter(
+    (session) => session.status === "connected" && session.selectedForAll,
+  );
+
   const sendTerminalControl = (data: string) => {
     const socket = socketRef.current;
     if (socket?.readyState !== WebSocket.OPEN) {
       setNotice("Brak aktywnego połączenia WebSocket.");
       return;
     }
-    socket.send(JSON.stringify({ action: "input_all", data }));
+    if (selectedConnectedHosts.length === 0) {
+      setNotice("Wybierz co najmniej jednego połączonego hosta dla polecenia ALL.");
+      return;
+    }
+    for (const session of selectedConnectedHosts) {
+      socket.send(JSON.stringify({
+        action: "input",
+        host: session.ip,
+        port: session.port,
+        data,
+      }));
+    }
     setNotice("");
   };
 
   const sendInterrupt = () => {
-    const socket = socketRef.current;
-    if (socket?.readyState !== WebSocket.OPEN) {
-      setNotice("Brak aktywnego połączenia WebSocket.");
-      return;
-    }
-    socket.send(JSON.stringify({ action: "interrupt" }));
-    setNotice("");
+    sendTerminalControl("\x03");
   };
 
   const handleCommand = (event: FormEvent<HTMLFormElement>) => {
@@ -505,7 +524,17 @@ function App() {
       return;
     }
 
-    socket.send(JSON.stringify({ action: "command", target: "all", command: value }));
+    if (selectedConnectedHosts.length === 0) {
+      setNotice("Wybierz co najmniej jednego połączonego hosta dla polecenia ALL.");
+      return;
+    }
+    for (const session of selectedConnectedHosts) {
+      socket.send(JSON.stringify({
+        action: "command",
+        target: { host: session.ip, port: session.port },
+        command: value,
+      }));
+    }
     const history = commandHistoryRef.current;
     history.push(value);
     commandHistoryIndexRef.current = history.length;
@@ -671,12 +700,12 @@ function App() {
                   onChange={(event) => setCommand(event.target.value)}
                   onKeyDown={handleCommandKeyDown}
                   placeholder="Wpisz komendę i naciśnij Enter…"
-                  disabled={connectedCount === 0}
+                  disabled={selectedConnectedHosts.length === 0}
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <span className="command-target">{connectedCount} host{connectedCount === 1 ? "" : "y"}</span>
-                <button type="submit" aria-label="Wyślij polecenie" disabled={connectedCount === 0 || !command.trim()} title="Wyślij do wszystkich hostów">↵</button>
+                <span className="command-target">{selectedConnectedHosts.length} / {connectedCount} wybr.</span>
+                <button type="submit" aria-label="Wyślij polecenie" disabled={selectedConnectedHosts.length === 0 || !command.trim()} title="Wyślij do wybranych hostów">↵</button>
               </form>
               {notice && <p className="notice-message" role="status">{notice}</p>}
             </section>
@@ -710,6 +739,16 @@ function App() {
                       </span>
                       <span className="host-index">{String(index + 1).padStart(2, "0")}</span>
                     </button>
+                    <label className="host-command-switch" title="Odbieraj polecenia z pola ALL">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={session.selectedForAll}
+                        onChange={() => toggleHostForAll(session)}
+                        aria-label={`Polecenia ALL dla ${session.ip}:${session.port}`}
+                      />
+                      <span className="switch-track" aria-hidden="true" />
+                    </label>
                     <button
                       className="host-disconnect"
                       type="button"
@@ -736,7 +775,7 @@ function App() {
                 <input id="add-password" type="password" placeholder="Hasło" value={password} onChange={(event) => setPassword(event.target.value)} required />
                 <button className="secondary-button" type="submit">+ <span>Połącz host</span></button>
               </form>
-              <p className="sidebar-footnote">Terminal wejściowy kierowany jest wyłącznie do wybranego hosta.</p>
+              <p className="sidebar-footnote">Terminal wejściowy kierowany jest do wybranego hosta. Polecenia z pola ALL trafiają tylko do zaznaczonych hostów.</p>
             </aside>
           </div>
         )}
