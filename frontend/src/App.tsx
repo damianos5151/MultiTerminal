@@ -11,6 +11,12 @@ type HostSession = {
   port: number;
   status: HostStatus;
   selectedForAll: boolean;
+  folderId: string;
+};
+
+type HostFolder = {
+  id: string;
+  name: string;
 };
 
 type HostResponse = {
@@ -28,6 +34,7 @@ type ServerMessage = {
 
 const apiBaseUrl = `http://${window.location.hostname}:8000/api/v1`;
 const sessionKey = (ip: string, port: number) => `${ip}:${port}`;
+const ungroupedFolderId = "ungrouped";
 
 const statusLabels: Record<HostStatus, string> = {
   connecting: "Łączenie…",
@@ -234,6 +241,9 @@ function App() {
   const [password, setPassword] = useState("");
   const [terminalStarted, setTerminalStarted] = useState(false);
   const [hosts, setHosts] = useState<HostSession[]>([]);
+  const [folders, setFolders] = useState<HostFolder[]>([]);
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [newFolderName, setNewFolderName] = useState("");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [command, setCommand] = useState("");
@@ -326,7 +336,13 @@ function App() {
 
     setHosts((current) => {
       const next = current.filter((session) => session.ip !== ip || session.port !== sshPort);
-      return [...next, { ip, port: sshPort, status: "connecting", selectedForAll: true }];
+      return [...next, {
+        ip,
+        port: sshPort,
+        status: "connecting",
+        selectedForAll: true,
+        folderId: ungroupedFolderId,
+      }];
     });
     setTerminalStarted(true);
     setNotice("");
@@ -453,6 +469,41 @@ function App() {
     setHosts((current) => current.map((currentSession) =>
       sessionKey(currentSession.ip, currentSession.port) === key
         ? { ...currentSession, selectedForAll: !currentSession.selectedForAll }
+        : currentSession,
+    ));
+  };
+
+  const handleCreateFolder = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = newFolderName.trim();
+    if (!name) return;
+
+    setFolders((current) => [...current, { id: crypto.randomUUID(), name }]);
+    setNewFolderName("");
+  };
+
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolders((current) => {
+      const next = new Set(current);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const toggleFolderForAll = (folderId: string, select: boolean) => {
+    setHosts((current) => current.map((session) =>
+      session.folderId === folderId
+        ? { ...session, selectedForAll: select }
+        : session,
+    ));
+  };
+
+  const moveHostToFolder = (session: HostSession, folderId: string) => {
+    const key = sessionKey(session.ip, session.port);
+    setHosts((current) => current.map((currentSession) =>
+      sessionKey(currentSession.ip, currentSession.port) === key
+        ? { ...currentSession, folderId }
         : currentSession,
     ));
   };
@@ -586,6 +637,13 @@ function App() {
   };
 
   const connectedCount = hosts.filter((session) => session.status === "connected").length;
+  const hostGroups = [
+    { id: ungroupedFolderId, name: "Nieskategoryzowane" },
+    ...folders,
+  ].map((folder) => ({
+    ...folder,
+    hosts: hosts.filter((session) => session.folderId === folder.id),
+  })).filter((folder) => folder.hosts.length > 0);
   const connectedFallback = hosts.find((session) => session.status === "connected");
   const activeSessionIdForView = hosts.some(
     (session) => sessionKey(session.ip, session.port) === activeSessionId,
@@ -719,47 +777,113 @@ function App() {
                 <span className="host-count">{hosts.length.toString().padStart(2, "0")}</span>
               </div>
 
+              <form className="folder-create-form" onSubmit={handleCreateFolder}>
+                <label htmlFor="new-folder-name">Nowy folder</label>
+                <div>
+                  <input
+                    id="new-folder-name"
+                    type="text"
+                    placeholder="np. Serwery testowe"
+                    value={newFolderName}
+                    onChange={(event) => setNewFolderName(event.target.value)}
+                    maxLength={40}
+                  />
+                  <button type="submit" disabled={!newFolderName.trim()} aria-label="Utwórz folder">+</button>
+                </div>
+              </form>
+
               <div className="host-list" role="list">
-                {hosts.map((session, index) => (
-                  <div
-                    className={`host-row${sessionKey(session.ip, session.port) === activeSessionIdForView ? " is-selected" : ""}`}
-                    key={sessionKey(session.ip, session.port)}
-                    role="listitem"
-                  >
-                    <button
-                      className="host-row-select"
-                      type="button"
-                      onClick={() => setActiveSessionId(sessionKey(session.ip, session.port))}
-                      aria-current={sessionKey(session.ip, session.port) === activeSessionIdForView ? "true" : undefined}
-                    >
-                      <span className={`host-status status-${session.status}`} aria-hidden="true" />
-                      <span className="host-details">
-                        <strong>{session.ip}:{session.port}</strong>
-                        <small>{statusLabels[session.status]}</small>
-                      </span>
-                      <span className="host-index">{String(index + 1).padStart(2, "0")}</span>
-                    </button>
-                    <label className="host-command-switch" title="Odbieraj polecenia z pola ALL">
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        checked={session.selectedForAll}
-                        onChange={() => toggleHostForAll(session)}
-                        aria-label={`Polecenia ALL dla ${session.ip}:${session.port}`}
-                      />
-                      <span className="switch-track" aria-hidden="true" />
-                    </label>
-                    <button
-                      className="host-disconnect"
-                      type="button"
-                      onClick={() => handleDisconnect(session)}
-                      aria-label={`Rozłącz ${session.ip}:${session.port}`}
-                      title={`Rozłącz ${session.ip}:${session.port}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
+                {hostGroups.map((folder) => {
+                  const folderIsCollapsed = collapsedFolders.has(folder.id);
+                  const allSelected = folder.hosts.length > 0
+                    && folder.hosts.every((session) => session.selectedForAll);
+                  const someSelected = folder.hosts.some((session) => session.selectedForAll);
+
+                  return (
+                    <section className="host-folder" key={folder.id}>
+                      <div className="host-folder-heading">
+                        <button
+                          className="folder-collapse"
+                          type="button"
+                          onClick={() => toggleFolderCollapsed(folder.id)}
+                          aria-expanded={!folderIsCollapsed}
+                          aria-label={`${folderIsCollapsed ? "Rozwiń" : "Zwiń"} folder ${folder.name}`}
+                        >
+                          <span className={`folder-chevron${folderIsCollapsed ? " is-collapsed" : ""}`} aria-hidden="true">⌄</span>
+                          <strong>{folder.name}</strong>
+                          <span className="folder-count">{folder.hosts.length}</span>
+                        </button>
+                        <label className="host-command-switch folder-command-switch" title="Zaznacz lub odznacz wszystkie hosty w folderze dla poleceń ALL">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={allSelected}
+                            ref={(input) => {
+                              if (input) input.indeterminate = someSelected && !allSelected;
+                            }}
+                            onChange={() => toggleFolderForAll(folder.id, !allSelected)}
+                            disabled={folder.hosts.length === 0}
+                            aria-label={`Polecenia ALL dla wszystkich hostów w folderze ${folder.name}`}
+                          />
+                          <span className="switch-track" aria-hidden="true" />
+                        </label>
+                      </div>
+                      {!folderIsCollapsed && folder.hosts.map((session) => {
+                        const sessionId = sessionKey(session.ip, session.port);
+                        return (
+                          <div className="host-entry" key={sessionId} role="listitem">
+                            <div className={`host-row${sessionId === activeSessionIdForView ? " is-selected" : ""}`}>
+                              <button
+                                className="host-row-select"
+                                type="button"
+                                onClick={() => setActiveSessionId(sessionId)}
+                                aria-current={sessionId === activeSessionIdForView ? "true" : undefined}
+                              >
+                                <span className={`host-status status-${session.status}`} aria-hidden="true" />
+                                <span className="host-details">
+                                  <strong>{session.ip}:{session.port}</strong>
+                                  <small>{statusLabels[session.status]}</small>
+                                </span>
+                              </button>
+                              <label className="host-command-switch" title="Odbieraj polecenia z pola ALL">
+                                <input
+                                  type="checkbox"
+                                  role="switch"
+                                  checked={session.selectedForAll}
+                                  onChange={() => toggleHostForAll(session)}
+                                  aria-label={`Polecenia ALL dla ${session.ip}:${session.port}`}
+                                />
+                                <span className="switch-track" aria-hidden="true" />
+                              </label>
+                              <button
+                                className="host-disconnect"
+                                type="button"
+                                onClick={() => handleDisconnect(session)}
+                                aria-label={`Rozłącz ${session.ip}:${session.port}`}
+                                title={`Rozłącz ${session.ip}:${session.port}`}
+                              >
+                                ×
+                              </button>
+                            </div>
+                            <label className="host-folder-assignment">
+                              <span>Folder</span>
+                              <select
+                                value={session.folderId}
+                                onChange={(event) => moveHostToFolder(session, event.target.value)}
+                                aria-label={`Folder dla ${session.ip}:${session.port}`}
+                              >
+                                <option value={ungroupedFolderId}>Nieskategoryzowane</option>
+                                {folders.map((option) => (
+                                  <option key={option.id} value={option.id}>{option.name}</option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </section>
+                  );
+                })}
                 {hosts.length === 0 && <p className="sidebar-empty">Brak aktywnych sesji.</p>}
               </div>
 

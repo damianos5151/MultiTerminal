@@ -576,6 +576,65 @@
   font: 11px var(--mono);
 }
 
+.folder-create-form {
+  padding: 12px 14px;
+  display: grid;
+  gap: 7px;
+  border-bottom: 1px solid #272d31;
+}
+
+.folder-create-form > label {
+  color: #aab4b4;
+  font-size: 10px;
+  font-weight: 550;
+}
+
+.folder-create-form > div {
+  display: flex;
+  gap: 6px;
+}
+
+.folder-create-form input,
+.host-folder-assignment select {
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #343c40;
+  border-radius: 4px;
+  background: #101417;
+  color: #d7dddc;
+  font-size: 10px;
+}
+
+.folder-create-form input {
+  flex: 1;
+}
+
+.folder-create-form input:focus,
+.host-folder-assignment select:focus {
+  border-color: #68b99d;
+  outline: none;
+}
+
+.folder-create-form button {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border: 1px solid #456b60;
+  border-radius: 4px;
+  background: #20362f;
+  color: #b7e0d0;
+  cursor: pointer;
+  font-size: 18px;
+}
+
+.folder-create-form button:disabled {
+  border-color: #343c40;
+  background: #202526;
+  color: #677173;
+  cursor: not-allowed;
+}
+
 .host-list {
   min-height: 70px;
   max-height: 280px;
@@ -583,13 +642,74 @@
   border-bottom: 1px solid #272d31;
 }
 
+.host-folder + .host-folder {
+  border-top: 1px solid #30383a;
+}
+
+.host-folder-heading {
+  min-height: 42px;
+  padding: 0 9px 0 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #171d1f;
+}
+
+.folder-collapse {
+  min-width: 0;
+  min-height: 40px;
+  padding: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: #cbd2d1;
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-collapse strong {
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-count {
+  color: #778386;
+  font: 9px var(--mono);
+}
+
+.folder-chevron {
+  color: #79b89f;
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 130ms ease;
+}
+
+.folder-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.folder-command-switch {
+  width: 32px;
+  height: 34px;
+}
+
+.host-entry {
+  border-bottom: 1px solid rgb(255 255 255 / 3%);
+}
+
 .host-row {
   width: 100%;
-  min-height: 62px;
+  min-height: 54px;
   padding: 0 8px 0 14px;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid rgb(255 255 255 / 3%);
   background: transparent;
   color: #cbd2d1;
   text-align: left;
@@ -608,7 +728,7 @@
 
 .host-row-select {
   min-width: 0;
-  min-height: 60px;
+  min-height: 52px;
   padding: 0;
   flex: 1;
   display: flex;
@@ -619,6 +739,21 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.host-folder-assignment {
+  min-height: 28px;
+  padding: 0 13px 8px 33px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #778386;
+  font-size: 9px;
+}
+
+.host-folder-assignment select {
+  height: 24px;
+  flex: 1;
 }
 
 .host-command-switch {
